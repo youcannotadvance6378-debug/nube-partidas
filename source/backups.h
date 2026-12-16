@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-struct Backup { std::string path, label, name; };
+struct Backup { std::string path, label, name, game, detail; };
 
 // Busca copias de SaveMii: <raiz>/<juego>/<ranura> y <raiz>/batch/<fecha>/<juego>/<ranura>
 std::vector<Backup> listBackups(const std::string& root);

@@ -1,4 +1,4 @@
-# Nube Partidas (prototipo 0.3)
+# Nube Partidas (prototipo 0.4)
 
 Sube a tu Google Drive las copias de SaveMii y las descarga a una ranura libre. No modifica las partidas de la consola.
 
@@ -16,17 +16,20 @@ Sube a tu Google Drive las copias de SaveMii y las descarga a una ranura libre. 
 2. En `wiiu/apps/nube-partidas/` crea `credenciales.txt` con dos lineas:
    el ID de cliente y el secreto. **No subas ese archivo a GitHub.**
 
-## 4. Usar (0.3)
-Subir:
-1. Haz la copia con SaveMii (version de w3irDv). Queda en `sd:/wiiu/backups`.
-2. Abre **Nube Partidas**, elige la copia y pulsa A.
+## 4. Usar (0.4)
+La app muestra los juegos como tarjetas. Se usa con botones o tocando el GamePad.
 
-Descargar:
-1. Pulsa X para ver las copias de la carpeta **Nube Partidas** de tu Drive (100 como maximo).
-2. Elige una y pulsa A. Se guarda en una ranura libre, sin sobrescribir ninguna.
-3. Restaurala con SaveMii desde esa ranura.
+| Control | Accion |
+|---|---|
+| A / tocar | Abrir un juego; en su ficha, subir o descargar |
+| B | Volver o cancelar |
+| L / R | Ver las copias de la SD o las de Drive |
+| X | Actualizar la lista |
+| - | Olvidar la cuenta |
+| HOME | Salir |
 
-La primera vez se vincula la cuenta con un codigo. La sesion se guarda en
+Las copias se hacen y se restauran con SaveMii (version de w3irDv). Una descarga va a una
+ranura libre, sin sobrescribir ninguna. La sesion se guarda en
 `wiiu/apps/nube-partidas/sesion.txt`. **No lo compartas.**
 
 ## English

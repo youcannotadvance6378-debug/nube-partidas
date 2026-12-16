@@ -49,7 +49,7 @@ static void addGame(std::vector<Backup>& out, const std::string& dir, const std:
         std::string title = meta(path + "/savemiiMeta.json", "shortName");
         if (title.empty()) title = game;
         std::string where = batch.empty() ? "ranura " + slot : "lote " + batch + " ranura " + slot;
-        out.push_back({path, title + " - " + where, title + " - " + where});
+        out.push_back({path, title + " - " + where, title + " - " + where, title, where});
     }
 }
 
