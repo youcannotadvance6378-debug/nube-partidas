@@ -6,7 +6,7 @@ include("${DEVKITPRO}/wut/share/wut.cmake" OPTIONAL)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED libcurl)
 
-add_executable(nube-partidas source/main.cpp source/drive.cpp)
+add_executable(nube-partidas source/main.cpp source/drive.cpp source/backups.cpp)
 target_include_directories(nube-partidas PRIVATE ${CURL_INCLUDE_DIRS})
 target_link_libraries(nube-partidas ${CURL_STATIC_LIBRARIES} brotlidec brotlicommon)
 target_compile_options(nube-partidas PRIVATE ${CURL_CFLAGS_OTHER})

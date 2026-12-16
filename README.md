@@ -1,6 +1,6 @@
-# Nube Partidas (prototipo 0.1)
+# Nube Partidas (prototipo 0.2)
 
-Vincula Google Drive con un codigo y sube un ZIP de prueba. Todavia no toca tus partidas.
+Sube a tu Google Drive las copias que SaveMii guarda en la SD. No modifica tus partidas.
 
 ## 1. Credencial de Google
 1. En https://console.cloud.google.com crea un proyecto y activa **Google Drive API**.
@@ -16,10 +16,15 @@ Vincula Google Drive con un codigo y sube un ZIP de prueba. Todavia no toca tus 
 2. En `wiiu/apps/nube-partidas/` crea `credenciales.txt` con dos lineas:
    el ID de cliente y el secreto. **No subas ese archivo a GitHub.**
 
-## 4. Probar
-Abre **Nube Partidas** desde el menu de Aroma y sigue las instrucciones.
-El resultado aparece en "Mi unidad" como `wiiu-prueba-FECHA.zip`.
+## 4. Usar (0.2)
+1. Haz la copia con SaveMii (version de w3irDv). Queda en `sd:/wiiu/backups`.
+2. Abre **Nube Partidas**, elige la copia y pulsa A.
+3. La primera vez, vincula tu cuenta con el codigo que aparece.
+4. El ZIP queda en la carpeta **Nube Partidas** de tu Drive.
+
+La sesion se guarda en `wiiu/apps/nube-partidas/sesion.txt`. **No lo compartas.**
+Todavia no descarga ni restaura.
 
 ## English
 
-Nube Partidas is a free, open-source Wii U homebrew app for backing up game saves to your own Google Drive, with no third-party server. It is an early prototype: it currently links your Google account and uploads a test ZIP file. Real save backup and restore are planned.
+Nube Partidas is a free, open-source Wii U homebrew app for backing up game saves to your own Google Drive, with no third-party server. It is an early prototype: it uploads SaveMii backups from the SD card. Restore is planned.

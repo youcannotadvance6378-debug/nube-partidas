@@ -1,5 +1,7 @@
 #include "drive.h"
+#include <cstdio>
 #include <cstdlib>
+#include <strings.h>
 #include <curl/curl.h>
 
 static size_t collect(char* p, size_t s, size_t n, void* out) {
@@ -7,22 +9,67 @@ static size_t collect(char* p, size_t s, size_t n, void* out) {
     return s * n;
 }
 
-static Response post(const Config& c, const std::string& url, const std::string& body,
-                     const std::string& type, const std::string& token = "") {
+struct Response { long status = 0; std::string body, location, error; };
+
+static size_t header(char* p, size_t s, size_t n, void* out) {
+    std::string line(p, s * n);
+    if (line.size() > 9 && strncasecmp(line.c_str(), "location:", 9) == 0) {
+        size_t a = line.find_first_not_of(' ', 9), b = line.find_last_not_of("\r\n ");
+        static_cast<std::string*>(out)->assign(line, a, b - a + 1);
+    }
+    return s * n;
+}
+
+static size_t readFile(char* p, size_t s, size_t n, void* f) {
+    return fread(p, 1, s * n, static_cast<FILE*>(f));
+}
+
+static int onProgress(void* data, curl_off_t, curl_off_t, curl_off_t total, curl_off_t now) {
+    const Progress& cb = *static_cast<const Progress*>(data);
+    return cb(total > 0 ? (int)(now * 100 / total) : 0) ? 0 : 1;
+}
+
+struct Request {
+    std::string url, body, type, token;
+    bool post = false;
+    std::string extra;
+    FILE* file = nullptr;
+    long fileSize = 0;
+    const Progress* progress = nullptr;
+};
+
+static Response http(const Config& c, const Request& q) {
     Response r;
     CURL* h = curl_easy_init();
     if (!h) { r.error = "no se pudo iniciar curl"; return r; }
-    curl_slist* headers = curl_slist_append(nullptr, ("Content-Type: " + type).c_str());
-    if (!token.empty())
-        headers = curl_slist_append(headers, ("Authorization: Bearer " + token).c_str());
-    curl_easy_setopt(h, CURLOPT_URL, url.c_str());
+    curl_slist* headers = nullptr;
+    if (!q.type.empty()) headers = curl_slist_append(headers, ("Content-Type: " + q.type).c_str());
+    if (!q.token.empty()) headers = curl_slist_append(headers, ("Authorization: Bearer " + q.token).c_str());
+    if (!q.extra.empty()) headers = curl_slist_append(headers, q.extra.c_str());
+    curl_easy_setopt(h, CURLOPT_URL, q.url.c_str());
     curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.data());
-    curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)body.size());
+    if (q.post) {
+        curl_easy_setopt(h, CURLOPT_POSTFIELDS, q.body.data());
+        curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)q.body.size());
+    }
+    if (q.file) {
+        curl_easy_setopt(h, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(h, CURLOPT_READFUNCTION, readFile);
+        curl_easy_setopt(h, CURLOPT_READDATA, q.file);
+        curl_easy_setopt(h, CURLOPT_INFILESIZE_LARGE, (curl_off_t)q.fileSize);
+    }
+    if (q.progress) {
+        curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, onProgress);
+        curl_easy_setopt(h, CURLOPT_XFERINFODATA, q.progress);
+        curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+    }
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, collect);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &r.body);
+    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, header);
+    curl_easy_setopt(h, CURLOPT_HEADERDATA, &r.location);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
     if (!c.ca_path.empty()) curl_easy_setopt(h, CURLOPT_CAINFO, c.ca_path.c_str());
     CURLcode code = curl_easy_perform(h);
     if (code != CURLE_OK) r.error = curl_easy_strerror(code);
@@ -30,6 +77,14 @@ static Response post(const Config& c, const std::string& url, const std::string&
     curl_slist_free_all(headers);
     curl_easy_cleanup(h);
     return r;
+}
+
+static Response post(const Config& c, const std::string& url, const std::string& body,
+                     const std::string& type, const std::string& token = "",
+                     const std::string& extra = "") {
+    Request q;
+    q.url = url; q.body = body; q.type = type; q.token = token; q.extra = extra; q.post = true;
+    return http(c, q);
 }
 
 // Lectura minima de JSON plano: suficiente para las respuestas de OAuth.
@@ -84,13 +139,17 @@ bool requestCode(const Config& c, DeviceCode& d, std::string& error) {
     return false;
 }
 
-Poll pollToken(const Config& c, const DeviceCode& d, std::string& token, std::string& error) {
+Poll pollToken(const Config& c, const DeviceCode& d, std::string& access, std::string& refresh,
+               std::string& error) {
     Response r = post(c, c.auth_base + "/token",
         "client_id=" + encode(c.client_id) + "&client_secret=" + encode(c.client_secret) +
         "&device_code=" + encode(d.device_code) +
         "&grant_type=" + encode("urn:ietf:params:oauth:grant-type:device_code"), FORM);
-    token = field(r.body, "access_token");
-    if (r.status == 200 && !token.empty()) return Poll::Ok;
+    access = field(r.body, "access_token");
+    if (r.status == 200 && !access.empty()) {
+        refresh = field(r.body, "refresh_token");
+        return Poll::Ok;
+    }
     std::string code = field(r.body, "error");
     if (code == "authorization_pending") return Poll::Pending;
     if (code == "slow_down") return Poll::SlowDown;
@@ -98,16 +157,67 @@ Poll pollToken(const Config& c, const DeviceCode& d, std::string& token, std::st
     return Poll::Failed;
 }
 
-bool uploadZip(const Config& c, const std::string& token, const std::string& name,
-               const std::string& data, std::string& error) {
-    const std::string b = "nube-partidas-limite-7f3a";
-    std::string body = "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-        "{\"name\":\"" + name + "\"}\r\n--" + b + "\r\nContent-Type: application/zip\r\n\r\n";
-    body += data;
-    body += "\r\n--" + b + "--\r\n";
-    Response r = post(c, c.api_base + "/upload/drive/v3/files?uploadType=multipart", body,
-                      "multipart/related; boundary=" + b, token);
-    if (r.status == 200 && !field(r.body, "id").empty()) return true;
+Refresh refreshToken(const Config& c, const std::string& refresh, std::string& access, std::string& error) {
+    Response r = post(c, c.auth_base + "/token",
+        "client_id=" + encode(c.client_id) + "&client_secret=" + encode(c.client_secret) +
+        "&refresh_token=" + encode(refresh) + "&grant_type=refresh_token", FORM);
+    access = field(r.body, "access_token");
+    if (r.status == 200 && !access.empty()) return Refresh::Ok;
+    error = describe(r);
+    return field(r.body, "error") == "invalid_grant" ? Refresh::Expired : Refresh::Failed;
+}
+
+static std::string quote(const std::string& s) {
+    std::string out = "\"";
+    for (unsigned char ch : s) {
+        if (ch == '"' || ch == '\\') out += '\\';
+        out += ch < 32 ? ' ' : (char)ch;
+    }
+    return out + "\"";
+}
+
+bool ensureFolder(const Config& c, const std::string& access, const std::string& name,
+                  std::string& id, std::string& error) {
+    const std::string type = "application/vnd.google-apps.folder";
+    Request q;
+    q.url = c.api_base + "/drive/v3/files?q=" +
+        encode("name='" + name + "' and mimeType='" + type + "' and trashed=false");
+    q.token = access;
+    Response r = http(c, q);
+    if (r.status != 200) { error = describe(r); return false; }
+    id = field(r.body, "id");
+    if (!id.empty()) return true;
+    r = post(c, c.api_base + "/drive/v3/files",
+             "{\"name\":" + quote(name) + ",\"mimeType\":" + quote(type) + "}",
+             "application/json; charset=UTF-8", access);
+    id = field(r.body, "id");
+    if (r.status == 200 && !id.empty()) return true;
+    error = describe(r);
+    return false;
+}
+
+// Subida reanudable de Drive: primero los datos del archivo, despues su contenido
+bool uploadFile(const Config& c, const std::string& access, const std::string& folderId,
+                const std::string& name, const std::string& path, const Progress& progress,
+                std::string& error) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { error = "no se pudo abrir el ZIP"; return false; }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    Response r = post(c, c.api_base + "/upload/drive/v3/files?uploadType=resumable",
+        "{\"name\":" + quote(name) + ",\"parents\":[" + quote(folderId) + "]}",
+        "application/json; charset=UTF-8", access, "X-Upload-Content-Type: application/zip");
+    if (r.status != 200 || r.location.empty()) {
+        error = describe(r);
+        fclose(f);
+        return false;
+    }
+    Request q;
+    q.url = r.location; q.token = access; q.file = f; q.fileSize = size; q.progress = &progress;
+    r = http(c, q);
+    fclose(f);
+    if ((r.status == 200 || r.status == 201) && !field(r.body, "id").empty()) return true;
     error = describe(r);
     return false;
 }
