@@ -20,11 +20,16 @@ static size_t header(char* p, size_t s, size_t n, void* out) {
     return s * n;
 }
 
+static size_t writeFile(char* p, size_t s, size_t n, void* f) {
+    return fwrite(p, 1, s * n, static_cast<FILE*>(f));
+}
+
 static size_t readFile(char* p, size_t s, size_t n, void* f) {
     return fread(p, 1, s * n, static_cast<FILE*>(f));
 }
 
-static int onProgress(void* data, curl_off_t, curl_off_t, curl_off_t total, curl_off_t now) {
+static int onProgress(void* data, curl_off_t dltotal, curl_off_t dlnow, curl_off_t total, curl_off_t now) {
+    if (dltotal > total) { total = dltotal; now = dlnow; }
     const Progress& cb = *static_cast<const Progress*>(data);
     return cb(total > 0 ? (int)(now * 100 / total) : 0) ? 0 : 1;
 }
@@ -36,6 +41,7 @@ struct Request {
     FILE* file = nullptr;
     long fileSize = 0;
     const Progress* progress = nullptr;
+    FILE* save = nullptr;
 };
 
 static Response http(const Config& c, const Request& q) {
@@ -63,8 +69,14 @@ static Response http(const Config& c, const Request& q) {
         curl_easy_setopt(h, CURLOPT_XFERINFODATA, q.progress);
         curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
     }
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, collect);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, &r.body);
+    if (q.save) {
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, writeFile);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, q.save);
+        curl_easy_setopt(h, CURLOPT_FAILONERROR, 1L);
+    } else {
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, collect);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, &r.body);
+    }
     curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, header);
     curl_easy_setopt(h, CURLOPT_HEADERDATA, &r.location);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -98,7 +110,17 @@ static std::string field(const std::string& json, const std::string& key) {
     if (json[p] != '"') return json.substr(p, json.find_first_of(",}\r\n", p) - p);
     std::string out;
     for (++p; p < json.size() && json[p] != '"'; ++p) {
-        if (json[p] == '\\' && p + 1 < json.size()) ++p;
+        if (json[p] == '\\' && p + 1 < json.size()) {
+            ++p;
+            if (json[p] == 'u' && p + 4 < json.size()) {
+                unsigned c = strtoul(json.substr(p + 1, 4).c_str(), nullptr, 16);
+                p += 4;
+                if (c < 0x80) out += (char)c;
+                else if (c < 0x800) { out += (char)(0xC0 | c >> 6); out += (char)(0x80 | (c & 63)); }
+                else { out += (char)(0xE0 | c >> 12); out += (char)(0x80 | ((c >> 6) & 63)); out += (char)(0x80 | (c & 63)); }
+                continue;
+            }
+        }
         out += json[p];
     }
     return out;
@@ -219,5 +241,53 @@ bool uploadFile(const Config& c, const std::string& access, const std::string& f
     fclose(f);
     if ((r.status == 200 || r.status == 201) && !field(r.body, "id").empty()) return true;
     error = describe(r);
+    return false;
+}
+
+bool listFiles(const Config& c, const std::string& access, const std::string& folderId,
+               std::vector<RemoteFile>& files, std::string& error) {
+    Request q;
+    q.url = c.api_base + "/drive/v3/files?pageSize=100&orderBy=createdTime%20desc&q=" +
+        encode("'" + folderId + "' in parents and trashed=false");
+    q.token = access;
+    Response r = http(c, q);
+    if (r.status != 200) { error = describe(r); return false; }
+    size_t p = r.body.find("\"files\"");
+    if (p == std::string::npos) return true;
+    // Separa los objetos de la lista sin confundirse con llaves dentro de los nombres
+    bool text = false;
+    size_t start = 0;
+    for (; p < r.body.size(); ++p) {
+        char ch = r.body[p];
+        if (text) {
+            if (ch == '\\') ++p;
+            else if (ch == '"') text = false;
+        } else if (ch == '"') {
+            text = true;
+        } else if (ch == '{') {
+            start = p;
+        } else if (ch == '}' && start) {
+            std::string item = r.body.substr(start, p - start + 1);
+            RemoteFile f{field(item, "id"), field(item, "name")};
+            start = 0;
+            if (!f.id.empty() && f.name.size() > 4 && f.name.compare(f.name.size() - 4, 4, ".zip") == 0)
+                files.push_back(f);
+        }
+    }
+    return true;
+}
+
+bool downloadFile(const Config& c, const std::string& access, const std::string& id,
+                  const std::string& path, const Progress& progress, std::string& error) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) { error = "no se pudo escribir en la SD"; return false; }
+    Request q;
+    q.url = c.api_base + "/drive/v3/files/" + encode(id) + "?alt=media";
+    q.token = access; q.save = f; q.progress = &progress;
+    Response r = http(c, q);
+    bool saved = fclose(f) == 0;
+    if (r.error.empty() && r.status == 200 && saved) return true;
+    error = !r.error.empty() ? r.error : saved ? "HTTP " + std::to_string(r.status) : "no queda espacio en la SD";
+    remove(path.c_str());
     return false;
 }

@@ -16,6 +16,8 @@
 #define BACKUPS "fs:/vol/external01/wiiu/backups"
 #define TOKEN_FILE APP_DIR "sesion.txt"
 #define ZIP_FILE APP_DIR "subida.zip"
+#define DOWN_FILE APP_DIR "descarga.zip"
+#define TEMP_DIR APP_DIR "restaurando"
 
 static bool running = true;
 static bool alive() {
@@ -137,47 +139,129 @@ static void upload(const Config& cfg, const Backup& b) {
     remove(ZIP_FILE);
 }
 
+static bool cancelled() { return !alive() || (buttons() & VPAD_BUTTON_B); }
+
+static Progress showProgress(int& shown) {
+    return [&shown](int percent) {
+        if (percent >= shown + 10) {
+            shown = percent - percent % 10;
+            say(std::to_string(shown) + "%");
+        }
+        return !cancelled();
+    };
+}
+
+static bool listDrive(const Config& cfg, std::vector<RemoteFile>& files) {
+    std::string access, folder, error;
+    say("");
+    if (!signIn(cfg, access)) return false;
+    say("Buscando copias en Drive...");
+    files.clear();
+    if (ensureFolder(cfg, access, "Nube Partidas", folder, error) &&
+        listFiles(cfg, access, folder, files, error)) {
+        if (!files.empty()) return true;
+        say("No hay copias en la carpeta Nube Partidas.");
+    } else {
+        say("Error: " + error);
+    }
+    return false;
+}
+
+static void download(const Config& cfg, const RemoteFile& file) {
+    std::string access, error, slot;
+    say("");
+    say(file.name);
+    if (!signIn(cfg, access)) return;
+    say("Descargando... (B para cancelar)");
+    int shown = 0;
+    Progress progress = showProgress(shown);
+    auto keepGoing = [] { return !cancelled(); };
+    if (downloadFile(cfg, access, file.id, DOWN_FILE, progress, error) &&
+        restoreToFreeSlot(DOWN_FILE, BACKUPS, TEMP_DIR, keepGoing, slot, error)) {
+        say("Listo. Guardado en:");
+        say(slot.substr(std::string(BACKUPS).size() + 1));
+        say("Restauralo con SaveMii desde esa ranura.");
+    } else {
+        say("Error: " + error);
+    }
+    remove(DOWN_FILE);
+}
+
+static void waitBack() {
+    say("Pulsa B para volver a la lista.");
+    while (alive() && !(buttons() & VPAD_BUTTON_B)) {
+        WHBLogConsoleDraw();
+        OSSleepTicks(OSMillisecondsToTicks(100));
+    }
+}
+
 // La consola muestra 16 lineas: cada dibujo las rellena todas
-static void draw(const std::vector<Backup>& list, int selected) {
+static void draw(const std::vector<std::string>& labels, int selected, bool drive) {
     const int rows = 12;
+    int count = labels.size();
     int first = selected / rows * rows;
-    WHBLogPrintf("Nube Partidas 0.2 - copia %d de %d", selected + 1, (int)list.size());
+    WHBLogPrintf("Nube Partidas 0.3 - %s (%d de %d)", drive ? "EN DRIVE" : "EN LA SD",
+                 count ? selected + 1 : 0, count);
     WHBLogPrintf("");
     for (int i = first; i < first + rows; ++i)
-        WHBLogPrintf("%s %s", i == selected ? ">" : " ", i < (int)list.size() ? list[i].label.c_str() : "");
+        WHBLogPrintf("%s %s", i == selected && i < count ? ">" : " ", i < count ? labels[i].c_str() : "");
     WHBLogPrintf("");
-    WHBLogPrintf("A: subir  Arriba/Abajo: elegir  Izq/Der: pagina  Y: olvidar cuenta");
+    WHBLogPrintf("A: %s  X: ver %s  Izq/Der: pagina  Y: olvidar cuenta",
+                 drive ? "descargar" : "subir", drive ? "la SD" : "Drive");
     WHBLogConsoleDraw();
 }
 
 static void run() {
     Config cfg;
     if (!loadConfig(cfg)) return;
-    std::vector<Backup> list = listBackups(BACKUPS);
-    if (list.empty()) { say("No hay copias de SaveMii en sd:/wiiu/backups."); return; }
 
-    int selected = 0, count = list.size();
-    draw(list, selected);
+    bool drive = false;
+    std::vector<Backup> local;
+    std::vector<RemoteFile> remote;
+    std::vector<std::string> labels;
+    int selected = 0;
+    auto showLocal = [&] {
+        drive = false;
+        selected = 0;
+        local = listBackups(BACKUPS);
+        labels.clear();
+        for (const auto& b : local) labels.push_back(b.label);
+        draw(labels, selected, drive);
+    };
+    showLocal();
+
     while (alive()) {
         uint32_t b = buttons();
-        int before = selected;
-        if (b & VPAD_BUTTON_UP) selected = (selected + count - 1) % count;
-        if (b & VPAD_BUTTON_DOWN) selected = (selected + 1) % count;
-        if (b & VPAD_BUTTON_LEFT) selected = selected >= 12 ? selected - 12 : 0;
-        if (b & VPAD_BUTTON_RIGHT) selected = selected + 12 < count ? selected + 12 : count - 1;
-        if (b & VPAD_BUTTON_A) {
-            upload(cfg, list[selected]);
-            say("Pulsa B para volver a la lista.");
-            while (alive() && !(buttons() & VPAD_BUTTON_B)) {
-                WHBLogConsoleDraw();
-                OSSleepTicks(OSMillisecondsToTicks(100));
+        int before = selected, count = labels.size();
+        if (count) {
+            if (b & VPAD_BUTTON_UP) selected = (selected + count - 1) % count;
+            if (b & VPAD_BUTTON_DOWN) selected = (selected + 1) % count;
+            if (b & VPAD_BUTTON_LEFT) selected = selected >= 12 ? selected - 12 : 0;
+            if (b & VPAD_BUTTON_RIGHT) selected = selected + 12 < count ? selected + 12 : count - 1;
+        }
+        if ((b & VPAD_BUTTON_A) && count) {
+            if (drive) download(cfg, remote[selected]);
+            else upload(cfg, local[selected]);
+            waitBack();
+            if (alive()) draw(labels, selected, drive);
+        } else if (b & VPAD_BUTTON_X) {
+            if (drive) {
+                showLocal();
+            } else if (listDrive(cfg, remote)) {
+                drive = true;
+                selected = 0;
+                labels.clear();
+                for (const auto& f : remote) labels.push_back(f.name);
+                draw(labels, selected, drive);
+            } else {
+                waitBack();
+                if (alive()) draw(labels, selected, drive);
             }
-            if (alive()) draw(list, selected);
         } else if (b & VPAD_BUTTON_Y) {
             remove(TOKEN_FILE);
             say("Cuenta olvidada en esta consola.");
         } else if (selected != before) {
-            draw(list, selected);
+            draw(labels, selected, drive);
         } else {
             WHBLogConsoleDraw();
         }

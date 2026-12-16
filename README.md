@@ -1,6 +1,6 @@
-# Nube Partidas (prototipo 0.2)
+# Nube Partidas (prototipo 0.3)
 
-Sube a tu Google Drive las copias que SaveMii guarda en la SD. No modifica tus partidas.
+Sube a tu Google Drive las copias de SaveMii y las descarga a una ranura libre. No modifica las partidas de la consola.
 
 ## 1. Credencial de Google
 1. En https://console.cloud.google.com crea un proyecto y activa **Google Drive API**.
@@ -16,15 +16,19 @@ Sube a tu Google Drive las copias que SaveMii guarda en la SD. No modifica tus p
 2. En `wiiu/apps/nube-partidas/` crea `credenciales.txt` con dos lineas:
    el ID de cliente y el secreto. **No subas ese archivo a GitHub.**
 
-## 4. Usar (0.2)
+## 4. Usar (0.3)
+Subir:
 1. Haz la copia con SaveMii (version de w3irDv). Queda en `sd:/wiiu/backups`.
 2. Abre **Nube Partidas**, elige la copia y pulsa A.
-3. La primera vez, vincula tu cuenta con el codigo que aparece.
-4. El ZIP queda en la carpeta **Nube Partidas** de tu Drive.
 
-La sesion se guarda en `wiiu/apps/nube-partidas/sesion.txt`. **No lo compartas.**
-Todavia no descarga ni restaura.
+Descargar:
+1. Pulsa X para ver las copias de la carpeta **Nube Partidas** de tu Drive (100 como maximo).
+2. Elige una y pulsa A. Se guarda en una ranura libre, sin sobrescribir ninguna.
+3. Restaurala con SaveMii desde esa ranura.
+
+La primera vez se vincula la cuenta con un codigo. La sesion se guarda en
+`wiiu/apps/nube-partidas/sesion.txt`. **No lo compartas.**
 
 ## English
 
-Nube Partidas is a free, open-source Wii U homebrew app for backing up game saves to your own Google Drive, with no third-party server. It is an early prototype: it uploads SaveMii backups from the SD card. Restore is planned.
+Nube Partidas is a free, open-source Wii U homebrew app for backing up game saves to your own Google Drive, with no third-party server. It is an early prototype: it uploads SaveMii backups and downloads them into a free SaveMii slot, so you can restore them with SaveMii.
