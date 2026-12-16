@@ -8,7 +8,7 @@ pkg_check_modules(CURL REQUIRED libcurl)
 
 add_executable(nube-partidas source/main.cpp source/drive.cpp)
 target_include_directories(nube-partidas PRIVATE ${CURL_INCLUDE_DIRS})
-target_link_libraries(nube-partidas ${CURL_STATIC_LIBRARIES})
+target_link_libraries(nube-partidas ${CURL_STATIC_LIBRARIES} brotlidec brotlicommon)
 target_compile_options(nube-partidas PRIVATE ${CURL_CFLAGS_OTHER})
 
 wut_create_rpx(nube-partidas)
