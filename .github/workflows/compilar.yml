@@ -6,8 +6,6 @@ jobs:
     container: devkitpro/devkitppc:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar bibliotecas
-        run: dkp-pacman -Syu --noconfirm --needed wiiu-dev wiiu-curl
       - name: Compilar
         run: |
           /opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake -S . -B build
