@@ -14,4 +14,7 @@ target_link_libraries(nube-partidas ${SDL_STATIC_LIBRARIES} ${CURL_STATIC_LIBRAR
 target_compile_options(nube-partidas PRIVATE ${SDL_CFLAGS_OTHER} ${CURL_CFLAGS_OTHER})
 
 wut_create_rpx(nube-partidas)
-wut_create_wuhb(nube-partidas NAME "Nube Partidas" SHORTNAME "Nube" AUTHOR "Homebrew")
+wut_create_wuhb(nube-partidas NAME "Nube Partidas" SHORTNAME "Nube" AUTHOR "Homebrew"
+    ICON assets/icono.png
+    TVSPLASH assets/carga_tv.png
+    DRCSPLASH assets/carga_gamepad.png)
