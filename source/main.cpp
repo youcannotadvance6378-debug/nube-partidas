@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include <curl/curl.h>
@@ -8,15 +10,20 @@
 #include <SDL_ttf.h>
 #ifdef __WIIU__
 #include <coreinit/memory.h>
+#include <mocha/mocha.h>
 #endif
 #include "backups.h"
 #include "catalog.h"
 #include "drive.h"
+#include "tga.h"
 #include "ui.h"
 
 #ifdef __WIIU__
 #define APP_DIR "fs:/vol/external01/wiiu/apps/nube-partidas/"
 #define BACKUPS "fs:/vol/external01/wiiu/backups"
+// Solo para leer los iconos de los juegos instalados
+#define MLC_TITLES "nube_mlc:/usr/title/"
+#define USB_TITLES "nube_usb:/usr/title/"
 #endif
 #define TOKEN_FILE APP_DIR "sesion.txt"
 #define ZIP_FILE APP_DIR "subida.zip"
@@ -35,6 +42,30 @@ std::vector<Backup> local;
 std::vector<RemoteFile> remote;
 bool running = true, visible = true, cancel = false, busy = false;
 Uint32 lastFrame = 0;
+
+std::string iconData(const std::string& id) {
+    for (const char* base : {MLC_TITLES, USB_TITLES}) {
+        std::string path = std::string(base) + id.substr(0, 8) + "/" + id.substr(8) + "/meta/iconTex.tga";
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            std::string data(1 << 20, '\0');
+            data.resize(fread(&data[0], 1, data.size(), f));
+            fclose(f);
+            return data;
+        }
+    }
+    return "";
+}
+
+void loadIcons() {
+    for (const auto& g : view.games) {
+        if (g.id.size() != 16 || g.id.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
+            ui.hasIcon(g.id)) continue;
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        bool ok = decodeTga(iconData(g.id), rgba, w, h);
+        ui.setIcon(g.id, ok ? rgba.data() : nullptr, w, h);
+    }
+}
 
 void frame() {
     if (!visible) { SDL_Delay(16); return; }
@@ -187,8 +218,9 @@ void showLocal() {
     view.open = false;
     local = listBackups(BACKUPS);
     std::vector<Copy> copies;
-    for (size_t i = 0; i < local.size(); ++i) copies.push_back({local[i].game, local[i].detail, (int)i});
+    for (size_t i = 0; i < local.size(); ++i) copies.push_back({local[i].game, local[i].detail, (int)i, local[i].id});
     view.games = groupByGame(copies);
+    loadIcons();
     view.empty = "No hay copias de SaveMii en la SD.";
 }
 
@@ -200,20 +232,132 @@ void showDrive() {
     view.empty = "Pulsa X para buscar tus copias en Drive.";
     remote.clear();
     Config cfg;
-    std::string access, folder, error;
+    std::string access, error;
     cancel = false;
     busy = true;
     if (!signIn(cfg, access)) { busy = false; return; }
     status("Buscando copias en Drive...");
-    bool ok = ensureFolder(cfg, access, "Nube Partidas", folder, error) &&
-              listFiles(cfg, access, folder, remote, error);
+    bool ok = listFiles(cfg, access, remote, error);
     busy = false;
     view.overlay.show = false;
     if (!ok) { failure(error); return; }
     std::vector<Copy> copies;
-    for (size_t i = 0; i < remote.size(); ++i) copies.push_back(parseRemote(remote[i].name, i));
+    // Las copias antiguas no llevan el id del juego: se toma de la SD por el nombre
+    const std::vector<Backup> onSd = listBackups(BACKUPS);
+    for (size_t i = 0; i < remote.size(); ++i) {
+        Copy c = parseRemote(remote[i].name, i);
+        c.id = remote[i].titleId;
+        for (const auto& b : onSd)
+            if (c.id.empty() && b.game == c.game) c.id = b.id;
+        copies.push_back(c);
+    }
     view.games = groupByGame(copies);
+    loadIcons();
     view.empty = "Todavía no hay copias en la carpeta Nube Partidas.";
+}
+
+// Comprime y sube una copia a la carpeta de su juego. skipped: ya estaba en Drive.
+bool uploadBackup(const Config& cfg, const std::string& access, const Backup& b,
+                  std::map<std::string, std::string>& folders, const std::set<std::string>* existing,
+                  const std::string& heading, bool& skipped, std::string& error) {
+    Progress progress = [](int percent) {
+        view.overlay.percent = percent;
+        return tick();
+    };
+    auto keepGoing = [] { return tick(); };
+    skipped = false;
+    Tags tags{b.id, ""};
+    status(heading.empty() ? "Comprimiendo..." : heading, b.game);
+    if (!zipFolder(b.path, ZIP_FILE, keepGoing, error, &tags.fingerprint)) return false;
+    bool ok = true;
+    if (existing && existing->count(tags.titleId + tags.fingerprint)) {
+        skipped = true;
+    } else {
+        std::string& root = folders[""];
+        if (root.empty()) ok = ensureFolder(cfg, access, "Nube Partidas", "", root, error);
+        std::string& folder = folders["/" + b.game];
+        if (ok && folder.empty()) ok = ensureFolder(cfg, access, b.game, root, folder, error);
+        if (ok) {
+            char date[32];
+            time_t now = time(nullptr);
+            strftime(date, sizeof date, "%Y%m%d-%H%M%S", localtime(&now));
+            status(heading.empty() ? "Subiendo..." : heading, b.game, 0);
+            ok = uploadFile(cfg, access, folder, b.name + " - " + date + ".zip", ZIP_FILE, tags, progress, error);
+        }
+    }
+    remove(ZIP_FILE);
+    return ok;
+}
+
+// Pregunta antes de una tarea larga: A acepta, B o tocar cancela
+bool confirm(const std::string& title, const std::vector<std::string>& lines) {
+    view.overlay = Overlay();
+    view.overlay.show = true;
+    view.overlay.title = title;
+    view.overlay.lines = lines;
+    view.overlay.footer = "A  Empezar      B  Cancelar";
+    while (running) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            systemEvent(e);
+            bool button = e.type == SDL_CONTROLLERBUTTONDOWN;
+            if (button && e.cbutton.button == SDL_CONTROLLER_BUTTON_A) { view.overlay.show = false; return true; }
+            if (e.type == SDL_MOUSEBUTTONDOWN || (button && e.cbutton.button == SDL_CONTROLLER_BUTTON_B)) {
+                view.overlay.show = false;
+                return false;
+            }
+        }
+        frame();
+    }
+    return false;
+}
+
+void uploadAll() {
+    if (view.tab != 0 || view.open || local.empty()) return;
+    const int total = local.size();
+    if (!confirm("Subir todo", {std::to_string(total) + (total == 1 ? " copia en la SD." : " copias en la SD."),
+                                "Las que ya se subieron igual se omiten."})) return;
+    Config cfg;
+    std::string access, error, firstError;
+    cancel = false;
+    busy = true;
+    if (!signIn(cfg, access)) { busy = false; return; }
+    Uint32 signedAt = SDL_GetTicks();
+    status("Revisando tu Drive...");
+    std::vector<RemoteFile> files;
+    if (!listFiles(cfg, access, files, error)) { failure(error); busy = false; return; }
+    std::set<std::string> existing;
+    for (const auto& f : files)
+        if (!f.fingerprint.empty()) existing.insert(f.titleId + f.fingerprint);
+
+    std::map<std::string, std::string> folders;
+    int sent = 0, repeated = 0, failed = 0, streak = 0;
+    for (int i = 0; i < total && running && !cancel && streak < 3; ++i) {
+        // El permiso de Google dura una hora: se renueva antes
+        if (SDL_GetTicks() - signedAt > 45 * 60 * 1000) {
+            if (!signIn(cfg, access)) break;
+            signedAt = SDL_GetTicks();
+        }
+        bool skipped = false;
+        error.clear();
+        const std::string heading = "Copia " + std::to_string(i + 1) + " de " + std::to_string(total);
+        if (uploadBackup(cfg, access, local[i], folders, &existing, heading, skipped, error)) {
+            skipped ? ++repeated : ++sent;
+            streak = 0;
+        } else if (!cancel) {
+            ++failed;
+            ++streak;
+            if (firstError.empty()) firstError = local[i].game + ": " + error;
+        }
+    }
+    std::vector<std::string> lines{"Subidas: " + std::to_string(sent),
+                                   "Ya estaban: " + std::to_string(repeated),
+                                   "Con error: " + std::to_string(failed)};
+    if (!firstError.empty()) lines.push_back(firstError.substr(0, 60));
+    int pending = total - sent - repeated - failed;
+    if (pending) lines.push_back("Sin procesar: " + std::to_string(pending));
+    message(cancel ? "Cancelado" : "Terminado", lines);
+    busy = false;
 }
 
 void transfer() {
@@ -242,21 +386,12 @@ void transfer() {
         }
         remove(DOWN_FILE);
     } else {
-        const Backup b = local[copy.source];
-        std::string folder;
-        status("Comprimiendo...", copy.game);
-        bool ok = zipFolder(b.path, ZIP_FILE, keepGoing, error);
-        if (ok) {
-            char date[32];
-            time_t now = time(nullptr);
-            strftime(date, sizeof date, "%Y%m%d-%H%M%S", localtime(&now));
-            status("Subiendo...", copy.game, 0);
-            ok = ensureFolder(cfg, access, "Nube Partidas", folder, error) &&
-                 uploadFile(cfg, access, folder, b.name + " - " + date + ".zip", ZIP_FILE, progress, error);
-        }
-        if (ok) message("Copia guardada", {copy.game, "Está en la carpeta Nube Partidas de tu Drive."});
-        else failure(error);
-        remove(ZIP_FILE);
+        std::map<std::string, std::string> folders;
+        bool skipped = false;
+        if (uploadBackup(cfg, access, local[copy.source], folders, nullptr, "", skipped, error))
+            message("Copia guardada", {copy.game, "Está en Nube Partidas, en la carpeta del juego."});
+        else
+            failure(error);
     }
     busy = false;
 }
@@ -289,6 +424,7 @@ void handle(const SDL_Event& e) {
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(0, 1); break;
         case SDL_CONTROLLER_BUTTON_A: activate(); break;
         case SDL_CONTROLLER_BUTTON_B: view.open = false; break;
+        case SDL_CONTROLLER_BUTTON_Y: uploadAll(); break;
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: showLocal(); break;
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if (view.tab != 1) showDrive(); break;
         case SDL_CONTROLLER_BUTTON_X: if (view.tab) showDrive(); else showLocal(); break;
@@ -307,6 +443,7 @@ void handle(const SDL_Event& e) {
         case Hit::Row: view.row = index; break;
         case Hit::Action: transfer(); break;
         case Hit::Back: view.open = false; break;
+        case Hit::UploadAll: uploadAll(); break;
         case Hit::None: break;
         }
     }
@@ -333,12 +470,27 @@ int main(int, char**) {
 #endif
     if (renderer && font && ui.init(renderer, font, fontSize)) {
         curl_global_init(CURL_GLOBAL_DEFAULT);
+#ifdef __WIIU__
+        // Sin Mocha la app funciona igual, pero muestra iniciales en vez de iconos
+        const bool mocha = Mocha_InitLibrary() == MOCHA_RESULT_SUCCESS;
+        if (mocha) {
+            Mocha_MountFS("nube_mlc", nullptr, "/vol/storage_mlc01");
+            Mocha_MountFS("nube_usb", nullptr, "/vol/storage_usb01");
+        }
+#endif
         showLocal();
         while (running) {
             SDL_Event e;
             while (running && SDL_PollEvent(&e)) handle(e);
             if (running) frame();
         }
+#ifdef __WIIU__
+        if (mocha) {
+            Mocha_UnmountFS("nube_mlc");
+            Mocha_UnmountFS("nube_usb");
+            Mocha_DeInitLibrary();
+        }
+#endif
         curl_global_cleanup();
     }
     ui.quit();

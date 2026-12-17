@@ -6,7 +6,7 @@ const SDL_Color BG{18, 22, 34, 255}, PANEL{30, 36, 54, 255}, SELECT{80, 156, 255
 const SDL_Color TILES[] = {{214, 84, 84, 255}, {224, 145, 52, 255}, {76, 166, 106, 255},
                            {56, 148, 176, 255}, {112, 108, 204, 255}, {182, 88, 160, 255}};
 const SDL_Rect TAB_SD{760, 18, 230, 52}, TAB_DRIVE{1006, 18, 230, 52};
-const SDL_Rect ACTION{880, 640, 356, 60}, BACK{44, 640, 200, 60};
+const SDL_Rect ACTION{880, 640, 356, 60}, BACK{44, 640, 200, 60}, ALL{996, 630, 240, 50};
 
 SDL_Rect cardRect(int slot) {
     return {44 + (slot % Ui::COLUMNS) * 302, 104 + (slot / Ui::COLUMNS) * 266, 286, 250};
@@ -56,7 +56,32 @@ bool Ui::init(SDL_Renderer* renderer, const void* font, int size) {
 void Ui::quit() {
     for (auto& t : cache) SDL_DestroyTexture(t.second.texture);
     cache.clear();
+    for (auto& i : icons) if (i.second) SDL_DestroyTexture(i.second);
+    icons.clear();
     for (auto& f : fonts) if (f) { TTF_CloseFont(f); f = nullptr; }
+}
+
+void Ui::setIcon(const std::string& id, const void* rgba, int w, int h) {
+    SDL_Texture* t = nullptr;
+    if (rgba) {
+        t = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (t) {
+            SDL_UpdateTexture(t, nullptr, rgba, w * 4);
+            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        }
+    }
+    if (icons[id]) SDL_DestroyTexture(icons[id]);
+    icons[id] = t;
+}
+
+// Dibuja el icono cuadrado y centrado dentro del area
+bool Ui::drawIcon(const std::string& id, SDL_Rect area) {
+    auto found = icons.find(id);
+    if (found == icons.end() || !found->second) return false;
+    int side = area.w < area.h ? area.w : area.h;
+    SDL_Rect to{area.x + (area.w - side) / 2, area.y + (area.h - side) / 2, side, side};
+    SDL_RenderCopy(r, found->second, nullptr, &to);
+    return true;
 }
 
 void Ui::fill(SDL_Rect rect, SDL_Color c) {
@@ -121,8 +146,10 @@ void Ui::draw(const View& v) {
             SDL_Rect c = cardRect(i - first);
             if (i == v.game) fill({c.x - 5, c.y - 5, c.w + 10, c.h + 10}, SELECT);
             fill(c, PANEL);
-            fill({c.x + 8, c.y + 8, c.w - 16, 156}, tileColor(v.games[i].title));
-            text(initials(v.games[i].title), c.x + c.w / 2, c.y + 40, 3, WHITE, c.w - 24, 1);
+            SDL_Rect art{c.x + 8, c.y + 8, c.w - 16, 156};
+            fill(art, tileColor(v.games[i].title));
+            if (!drawIcon(v.games[i].id, art))
+                text(initials(v.games[i].title), c.x + c.w / 2, c.y + 40, 3, WHITE, c.w - 24, 1);
             text(v.games[i].title, c.x + 12, c.y + 174, 1, WHITE, c.w - 24);
             text(plural(v.games[i].copies.size()), c.x + 12, c.y + 214, 0, GREY);
         }
@@ -132,7 +159,7 @@ void Ui::draw(const View& v) {
     } else {
         const Game& g = v.games[v.game];
         fill({44, 104, 268, 268}, tileColor(g.title));
-        text(initials(g.title), 178, 190, 3, WHITE, 250, 1);
+        if (!drawIcon(g.id, {44, 104, 268, 268})) text(initials(g.title), 178, 190, 3, WHITE, 250, 1);
         text(plural(g.copies.size()), 178, 388, 0, GREY, 260, 1);
         text(g.title, 344, 106, 2, WHITE, 890);
         int rows = g.copies.size(), first = v.row / ROWS * ROWS;
@@ -145,6 +172,10 @@ void Ui::draw(const View& v) {
         text("B  Volver", BACK.x + BACK.w / 2, BACK.y + 14, 1, WHITE, BACK.w, 1);
         fill(ACTION, SELECT);
         text(v.tab ? "A  Descargar" : "A  Subir a Drive", ACTION.x + ACTION.w / 2, ACTION.y + 14, 1, DARK, ACTION.w, 1);
+    }
+    if (!v.open && v.tab == 0 && count) {
+        fill(ALL, SELECT);
+        text("Y  Subir todo", ALL.x + ALL.w / 2, ALL.y + 8, 1, DARK, ALL.w, 1);
     }
     if (!v.open)
         text("A Abrir    L/R Cambiar de lista    X Actualizar    - Olvidar cuenta", 44, 686, 0, GREY, W - 88);
@@ -174,6 +205,7 @@ Hit Ui::hit(const View& v, int x, int y, int& index) const {
     int count = v.games.size();
     if (!count) return Hit::None;
     if (!v.open) {
+        if (v.tab == 0 && inside(ALL, x, y)) return Hit::UploadAll;
         int first = v.game / PER_PAGE * PER_PAGE;
         for (int i = first; i < count && i < first + PER_PAGE; ++i)
             if (inside(cardRect(i - first), x, y)) { index = i; return Hit::Card; }

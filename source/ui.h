@@ -22,7 +22,7 @@ struct View {
     Overlay overlay;
 };
 
-enum class Hit { None, TabSd, TabDrive, Card, Row, Action, Back };
+enum class Hit { None, TabSd, TabDrive, Card, Row, Action, Back, UploadAll };
 
 class Ui {
 public:
@@ -30,6 +30,9 @@ public:
     // La fuente se lee de memoria, que debe seguir viva mientras exista Ui
     bool init(SDL_Renderer* renderer, const void* font, int size);
     void quit();
+    bool hasIcon(const std::string& id) const { return icons.count(id) > 0; }
+    // rgba nulo: el juego no tiene icono (se recuerda para no buscarlo otra vez)
+    void setIcon(const std::string& id, const void* rgba, int w, int h);
     void draw(const View& view);
     Hit hit(const View& view, int x, int y, int& index) const;
 
@@ -38,6 +41,9 @@ private:
     SDL_Renderer* r = nullptr;
     TTF_Font* fonts[4] = {};
     std::map<std::string, Text> cache;
+    std::map<std::string, SDL_Texture*> icons;
+
+    bool drawIcon(const std::string& id, SDL_Rect area);
 
     void fill(SDL_Rect rect, SDL_Color color);
     Text render(const std::string& s, int font, SDL_Color color);

@@ -5,8 +5,9 @@ std::vector<Game> groupByGame(const std::vector<Copy>& copies) {
     for (const auto& c : copies) {
         size_t i = 0;
         while (i < games.size() && games[i].title != c.game) ++i;
-        if (i == games.size()) games.push_back({c.game, {}});
+        if (i == games.size()) games.push_back({c.game, {}, ""});
         games[i].copies.push_back(c);
+        if (games[i].id.empty()) games[i].id = c.id;
     }
     return games;
 }
@@ -16,7 +17,7 @@ Copy parseRemote(const std::string& fileName, int source) {
     if (n.size() > 4 && n.compare(n.size() - 4, 4, ".zip") == 0) n.resize(n.size() - 4);
     size_t cut = n.rfind(" - lote ");
     if (cut == std::string::npos) cut = n.rfind(" - ranura ");
-    if (cut == std::string::npos) return {n, n, source};
+    if (cut == std::string::npos) return {n, n, source, ""};
     std::string detail = n.substr(cut + 3);
     // La fecha final AAAAMMDD-HHMMSS se muestra como DD/MM/AAAA HH:MM
     size_t d = detail.rfind(" - ");
@@ -25,5 +26,5 @@ Copy parseRemote(const std::string& fileName, int source) {
         detail = detail.substr(0, d) + "   " + t.substr(6, 2) + "/" + t.substr(4, 2) + "/" + t.substr(0, 4) +
                  " " + t.substr(9, 2) + ":" + t.substr(11, 2);
     }
-    return {n.substr(0, cut), detail, source};
+    return {n.substr(0, cut), detail, source, ""};
 }

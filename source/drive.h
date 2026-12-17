@@ -19,14 +19,17 @@ bool requestCode(const Config&, DeviceCode&, std::string& error);
 Poll pollToken(const Config&, const DeviceCode&, std::string& access, std::string& refresh, std::string& error);
 Refresh refreshToken(const Config&, const std::string& refresh, std::string& access, std::string& error);
 // Devuelve el id de la carpeta, creandola si no existe
+// parent vacio: en cualquier lugar (carpeta principal)
 bool ensureFolder(const Config&, const std::string& access, const std::string& name,
-                  std::string& id, std::string& error);
+                  const std::string& parent, std::string& id, std::string& error);
+// Datos que se guardan junto al archivo para reconocerlo despues
+struct Tags { std::string titleId, fingerprint; };
 bool uploadFile(const Config&, const std::string& access, const std::string& folderId,
-                const std::string& name, const std::string& path, const Progress&, std::string& error);
+                const std::string& name, const std::string& path, const Tags&, const Progress&,
+                std::string& error);
 
-struct RemoteFile { std::string id, name; };
-// ZIP de la carpeta indicada, del mas nuevo al mas antiguo (100 como maximo)
-bool listFiles(const Config&, const std::string& access, const std::string& folderId,
-               std::vector<RemoteFile>& files, std::string& error);
+struct RemoteFile { std::string id, name, titleId, fingerprint; };
+// Todos los ZIP creados por la app, en cualquier carpeta, del mas nuevo al mas antiguo
+bool listFiles(const Config&, const std::string& access, std::vector<RemoteFile>& files, std::string& error);
 bool downloadFile(const Config&, const std::string& access, const std::string& id,
                   const std::string& path, const Progress&, std::string& error);

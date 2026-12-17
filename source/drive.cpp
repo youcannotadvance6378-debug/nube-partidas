@@ -198,20 +198,31 @@ static std::string quote(const std::string& s) {
     return out + "\"";
 }
 
+// Texto entre comillas simples para una consulta de Drive
+static std::string term(const std::string& s) {
+    std::string out = "'";
+    for (char ch : s) {
+        if (ch == '\'' || ch == '\\') out += '\\';
+        out += ch;
+    }
+    return out + "'";
+}
+
 bool ensureFolder(const Config& c, const std::string& access, const std::string& name,
-                  std::string& id, std::string& error) {
+                  const std::string& parent, std::string& id, std::string& error) {
     const std::string type = "application/vnd.google-apps.folder";
+    std::string query = "name=" + term(name) + " and mimeType='" + type + "' and trashed=false";
+    if (!parent.empty()) query += " and " + term(parent) + " in parents";
     Request q;
-    q.url = c.api_base + "/drive/v3/files?q=" +
-        encode("name='" + name + "' and mimeType='" + type + "' and trashed=false");
+    q.url = c.api_base + "/drive/v3/files?q=" + encode(query);
     q.token = access;
     Response r = http(c, q);
     if (r.status != 200) { error = describe(r); return false; }
     id = field(r.body, "id");
     if (!id.empty()) return true;
-    r = post(c, c.api_base + "/drive/v3/files",
-             "{\"name\":" + quote(name) + ",\"mimeType\":" + quote(type) + "}",
-             "application/json; charset=UTF-8", access);
+    std::string body = "{\"name\":" + quote(name) + ",\"mimeType\":" + quote(type);
+    if (!parent.empty()) body += ",\"parents\":[" + quote(parent) + "]";
+    r = post(c, c.api_base + "/drive/v3/files", body + "}", "application/json; charset=UTF-8", access);
     id = field(r.body, "id");
     if (r.status == 200 && !id.empty()) return true;
     error = describe(r);
@@ -220,15 +231,16 @@ bool ensureFolder(const Config& c, const std::string& access, const std::string&
 
 // Subida reanudable de Drive: primero los datos del archivo, despues su contenido
 bool uploadFile(const Config& c, const std::string& access, const std::string& folderId,
-                const std::string& name, const std::string& path, const Progress& progress,
-                std::string& error) {
+                const std::string& name, const std::string& path, const Tags& tags,
+                const Progress& progress, std::string& error) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) { error = "no se pudo abrir el ZIP"; return false; }
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
     Response r = post(c, c.api_base + "/upload/drive/v3/files?uploadType=resumable",
-        "{\"name\":" + quote(name) + ",\"parents\":[" + quote(folderId) + "]}",
+        "{\"name\":" + quote(name) + ",\"parents\":[" + quote(folderId) + "],\"appProperties\":{\"titleId\":" +
+            quote(tags.titleId) + ",\"huella\":" + quote(tags.fingerprint) + "}}",
         "application/json; charset=UTF-8", access, "X-Upload-Content-Type: application/zip");
     if (r.status != 200 || r.location.empty()) {
         error = describe(r);
@@ -244,36 +256,51 @@ bool uploadFile(const Config& c, const std::string& access, const std::string& f
     return false;
 }
 
-bool listFiles(const Config& c, const std::string& access, const std::string& folderId,
-               std::vector<RemoteFile>& files, std::string& error) {
-    Request q;
-    q.url = c.api_base + "/drive/v3/files?pageSize=100&orderBy=createdTime%20desc&q=" +
-        encode("'" + folderId + "' in parents and trashed=false");
-    q.token = access;
-    Response r = http(c, q);
-    if (r.status != 200) { error = describe(r); return false; }
-    size_t p = r.body.find("\"files\"");
-    if (p == std::string::npos) return true;
-    // Separa los objetos de la lista sin confundirse con llaves dentro de los nombres
+// Recorre los objetos de la lista "files" respetando textos y objetos anidados
+static void parseFiles(const std::string& body, std::vector<RemoteFile>& files) {
+    size_t p = body.find("\"files\"");
+    if (p == std::string::npos) return;
+    p = body.find('[', p);
     bool text = false;
+    int depth = 0;
     size_t start = 0;
-    for (; p < r.body.size(); ++p) {
-        char ch = r.body[p];
+    for (; p < body.size(); ++p) {
+        char ch = body[p];
         if (text) {
             if (ch == '\\') ++p;
             else if (ch == '"') text = false;
         } else if (ch == '"') {
             text = true;
         } else if (ch == '{') {
-            start = p;
-        } else if (ch == '}' && start) {
-            std::string item = r.body.substr(start, p - start + 1);
-            RemoteFile f{field(item, "id"), field(item, "name")};
-            start = 0;
-            if (!f.id.empty() && f.name.size() > 4 && f.name.compare(f.name.size() - 4, 4, ".zip") == 0)
-                files.push_back(f);
+            if (depth++ == 0) start = p;
+        } else if (ch == '}') {
+            if (--depth == 0) {
+                std::string item = body.substr(start, p - start + 1);
+                RemoteFile f{field(item, "id"), field(item, "name"), field(item, "titleId"), field(item, "huella")};
+                if (!f.id.empty() && f.name.size() > 4 && f.name.compare(f.name.size() - 4, 4, ".zip") == 0)
+                    files.push_back(f);
+            }
+        } else if (ch == ']' && depth == 0) {
+            break;
         }
     }
+}
+
+bool listFiles(const Config& c, const std::string& access, std::vector<RemoteFile>& files, std::string& error) {
+    std::string page;
+    files.clear();
+    do {
+        Request q;
+        q.url = c.api_base + "/drive/v3/files?pageSize=1000&orderBy=createdTime%20desc&fields=" +
+            encode("nextPageToken,files(id,name,appProperties)") + "&q=" +
+            encode("trashed=false and mimeType!='application/vnd.google-apps.folder'");
+        if (!page.empty()) q.url += "&pageToken=" + encode(page);
+        q.token = access;
+        Response r = http(c, q);
+        if (r.status != 200) { error = describe(r); return false; }
+        parseFiles(r.body, files);
+        page = field(r.body, "nextPageToken");
+    } while (!page.empty() && files.size() < 5000);
     return true;
 }
 

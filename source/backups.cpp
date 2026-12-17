@@ -49,7 +49,9 @@ static void addGame(std::vector<Backup>& out, const std::string& dir, const std:
         std::string title = meta(path + "/savemiiMeta.json", "shortName");
         if (title.empty()) title = game;
         std::string where = batch.empty() ? "ranura " + slot : "lote " + batch + " ranura " + slot;
-        out.push_back({path, title + " - " + where, title + " - " + where, title, where});
+        std::string id = meta(path + "/savemiiMeta.json", "highID") + meta(path + "/savemiiMeta.json", "lowID");
+        if (id.size() != 16) id.clear();
+        out.push_back({path, title + " - " + where, title + " - " + where, title, where, id});
     }
 }
 
@@ -156,7 +158,7 @@ bool walk(FILE* zip, const std::string& base, const std::string& rel, std::vecto
 }
 
 bool zipFolder(const std::string& folder, const std::string& zipPath,
-               const std::function<bool()>& keepGoing, std::string& error) {
+               const std::function<bool()>& keepGoing, std::string& error, std::string* fingerprint) {
     FILE* zip = fopen(zipPath.c_str(), "wb");
     if (!zip) { error = "no se pudo crear el ZIP en la SD"; return false; }
     std::vector<Entry> done;
@@ -179,6 +181,19 @@ bool zipFolder(const std::string& folder, const std::string& zipPath,
     }
     if (ferror(zip) && ok) { error = "error al escribir el ZIP"; ok = false; }
     if (fclose(zip) != 0 && ok) { error = "error al guardar el ZIP"; ok = false; }
+    if (ok && fingerprint) {
+        uint32_t a = 0, b = 0, total = 0;
+        for (const auto& e : done) {
+            a = crc32(a, (const unsigned char*)e.name.data(), e.name.size());
+            unsigned char v[8];
+            for (int i = 0; i < 4; ++i) { v[i] = e.crc >> (i * 8); v[4 + i] = e.size >> (i * 8); }
+            b = crc32(b, v, 8);
+            total += e.size;
+        }
+        char text[32];
+        snprintf(text, sizeof text, "%08x%08x%08x", (unsigned)a, (unsigned)b, (unsigned)total);
+        *fingerprint = text;
+    }
     if (!ok) remove(zipPath.c_str());
     return ok;
 }
