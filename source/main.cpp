@@ -10,11 +10,13 @@
 #include <SDL_ttf.h>
 #ifdef __WIIU__
 #include <coreinit/memory.h>
+#include <coreinit/userconfig.h>
 #include <mocha/mocha.h>
 #endif
 #include "backups.h"
 #include "catalog.h"
 #include "drive.h"
+#include "i18n.h"
 #include "tga.h"
 #include "ui.h"
 
@@ -26,6 +28,7 @@
 #define USB_TITLES "nube_usb:/usr/title/"
 #endif
 #define TOKEN_FILE APP_DIR "sesion.txt"
+#define LANG_FILE APP_DIR "idioma.txt"
 #define ZIP_FILE APP_DIR "subida.zip"
 #define DOWN_FILE APP_DIR "descarga.zip"
 #define TEMP_DIR APP_DIR "restaurando"
@@ -42,6 +45,39 @@ std::vector<Backup> local;
 std::vector<RemoteFile> remote;
 bool running = true, visible = true, cancel = false, busy = false;
 Uint32 lastFrame = 0;
+
+// Idioma elegido en la app o, si no hay, el de la consola
+int startLanguage() {
+    if (FILE* f = fopen(LANG_FILE, "r")) {
+        int saved = -1;
+        int read = fscanf(f, "%d", &saved);
+        fclose(f);
+        if (read == 1 && saved >= 0 && saved < LANGUAGES) return saved;
+    }
+#ifdef __WIIU__
+    // Orden de los idiomas en la Wii U
+    static const int CONSOLE[] = {JA, EN, FR, DE, IT, ES, ZH, KO, NL, PT, RU, ZHT};
+    UCHandle handle = UCOpen();
+    if (handle >= 0) {
+        alignas(0x40) static uint32_t value;
+        alignas(0x40) static UCSysConfig config;
+        snprintf(config.name, sizeof config.name, "cafe.language");
+        config.dataType = UC_DATATYPE_UNSIGNED_INT;
+        config.dataSize = sizeof value;
+        config.data = &value;
+        UCError result = UCReadSysConfig(handle, 1, &config);
+        UCClose(handle);
+        if (result == UC_ERROR_OK && value < 12) return CONSOLE[value];
+    }
+#endif
+    return EN;
+}
+
+// Que fuente del sistema va primero para cada idioma
+void applyLanguage(int value) {
+    setLanguage(value);
+    ui.prefer(value == ZH ? 1 : value == KO ? 2 : value == ZHT ? 3 : 0);
+}
 
 std::string iconData(const std::string& id) {
     for (const char* base : {MLC_TITLES, USB_TITLES}) {
@@ -101,10 +137,10 @@ bool tick() {
 void status(const std::string& title, const std::string& line = "", int percent = -1) {
     view.overlay = Overlay();
     view.overlay.show = true;
-    view.overlay.title = title;
-    if (!line.empty()) view.overlay.lines.push_back(line);
+    view.overlay.title = tr(title);
+    if (!line.empty()) view.overlay.lines.push_back(tr(line));
     view.overlay.percent = percent;
-    view.overlay.footer = "B  Cancelar";
+    view.overlay.footer = tr("B  Cancelar");
     frame();
 }
 
@@ -112,9 +148,9 @@ void status(const std::string& title, const std::string& line = "", int percent 
 void message(const std::string& title, const std::vector<std::string>& lines) {
     view.overlay = Overlay();
     view.overlay.show = true;
-    view.overlay.title = title;
-    view.overlay.lines = lines;
-    view.overlay.footer = "A / B  Continuar";
+    view.overlay.title = tr(title);
+    for (const auto& line : lines) view.overlay.lines.push_back(tr(line));
+    view.overlay.footer = tr("A / B  Continuar");
     busy = false;
     while (running) {
         SDL_Event e;
@@ -134,11 +170,12 @@ void message(const std::string& title, const std::vector<std::string>& lines) {
 // Los errores largos se reparten en varias lineas
 void failure(const std::string& error) {
     if (error == "cancelado" || cancel) { message("Cancelado", {}); return; }
+    const std::string shown = tr(error);
     std::vector<std::string> lines;
-    for (size_t p = 0; p < error.size() && lines.size() < 5;) {
-        size_t end = p + 55 < error.size() ? p + 55 : error.size();
-        while (end < error.size() && ((unsigned char)error[end] & 0xC0) == 0x80) ++end;
-        lines.push_back(error.substr(p, end - p));
+    for (size_t p = 0; p < shown.size() && lines.size() < 5;) {
+        size_t end = p + 55 < shown.size() ? p + 55 : shown.size();
+        while (end < shown.size() && ((unsigned char)shown[end] & 0xC0) == 0x80) ++end;
+        lines.push_back(shown.substr(p, end - p));
         p = end;
     }
     message("No se pudo completar", lines);
@@ -189,7 +226,7 @@ bool signIn(Config& cfg, std::string& access) {
     if (!requestCode(cfg, code, error)) { failure(error); return false; }
     status("Vincula tu cuenta", "En tu teléfono abre:");
     view.overlay.lines.push_back(code.url);
-    view.overlay.lines.push_back("y escribe este código:");
+    view.overlay.lines.push_back(tr("y escribe este código:"));
     view.overlay.big = code.user_code;
     int interval = code.interval;
     const Uint32 start = SDL_GetTicks();
@@ -218,10 +255,10 @@ void showLocal() {
     view.open = false;
     local = listBackups(BACKUPS);
     std::vector<Copy> copies;
-    for (size_t i = 0; i < local.size(); ++i) copies.push_back({local[i].game, local[i].detail, (int)i, local[i].id});
+    for (size_t i = 0; i < local.size(); ++i) copies.push_back({local[i].game, localDetail(local[i].detail), (int)i, local[i].id});
     view.games = groupByGame(copies);
     loadIcons();
-    view.empty = "No hay copias de SaveMii en la SD.";
+    view.empty = tr("No hay copias de SaveMii en la SD.");
 }
 
 void showDrive() {
@@ -229,7 +266,7 @@ void showDrive() {
     view.game = view.row = 0;
     view.open = false;
     view.games.clear();
-    view.empty = "Pulsa X para buscar tus copias en Drive.";
+    view.empty = tr("Pulsa X para buscar tus copias en Drive.");
     remote.clear();
     Config cfg;
     std::string access, error;
@@ -247,13 +284,14 @@ void showDrive() {
     for (size_t i = 0; i < remote.size(); ++i) {
         Copy c = parseRemote(remote[i].name, i);
         c.id = remote[i].titleId;
+        c.detail = localDetail(c.detail);
         for (const auto& b : onSd)
             if (c.id.empty() && b.game == c.game) c.id = b.id;
         copies.push_back(c);
     }
     view.games = groupByGame(copies);
     loadIcons();
-    view.empty = "Todavía no hay copias en la carpeta Nube Partidas.";
+    view.empty = tr("Todavía no hay copias en la carpeta Nube Partidas.");
 }
 
 // Comprime y sube una copia a la carpeta de su juego. skipped: ya estaba en Drive.
@@ -293,9 +331,9 @@ bool uploadBackup(const Config& cfg, const std::string& access, const Backup& b,
 bool confirm(const std::string& title, const std::vector<std::string>& lines) {
     view.overlay = Overlay();
     view.overlay.show = true;
-    view.overlay.title = title;
-    view.overlay.lines = lines;
-    view.overlay.footer = "A  Empezar      B  Cancelar";
+    view.overlay.title = tr(title);
+    for (const auto& line : lines) view.overlay.lines.push_back(tr(line));
+    view.overlay.footer = tr("A  Empezar      B  Cancelar");
     while (running) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -315,7 +353,7 @@ bool confirm(const std::string& title, const std::vector<std::string>& lines) {
 void uploadAll() {
     if (view.tab != 0 || view.open || local.empty()) return;
     const int total = local.size();
-    if (!confirm("Subir todo", {std::to_string(total) + (total == 1 ? " copia en la SD." : " copias en la SD."),
+    if (!confirm("Subir todo", {tr(total == 1 ? "{n} copia en la SD." : "{n} copias en la SD.", total),
                                 "Las que ya se subieron igual se omiten."})) return;
     Config cfg;
     std::string access, error, firstError;
@@ -340,22 +378,21 @@ void uploadAll() {
         }
         bool skipped = false;
         error.clear();
-        const std::string heading = "Copia " + std::to_string(i + 1) + " de " + std::to_string(total);
+        const std::string heading = tr("Copia {n} de {total}", i + 1, total);
         if (uploadBackup(cfg, access, local[i], folders, &existing, heading, skipped, error)) {
             skipped ? ++repeated : ++sent;
             streak = 0;
         } else if (!cancel) {
             ++failed;
             ++streak;
-            if (firstError.empty()) firstError = local[i].game + ": " + error;
+            if (firstError.empty()) firstError = local[i].game + ": " + tr(error);
         }
     }
-    std::vector<std::string> lines{"Subidas: " + std::to_string(sent),
-                                   "Ya estaban: " + std::to_string(repeated),
-                                   "Con error: " + std::to_string(failed)};
+    std::vector<std::string> lines{tr("Subidas: {n}", sent), tr("Ya estaban: {n}", repeated),
+                                   tr("Con error: {n}", failed)};
     if (!firstError.empty()) lines.push_back(firstError.substr(0, 60));
     int pending = total - sent - repeated - failed;
-    if (pending) lines.push_back("Sin procesar: " + std::to_string(pending));
+    if (pending) lines.push_back(tr("Sin procesar: {n}", pending));
     message(cancel ? "Cancelado" : "Terminado", lines);
     busy = false;
 }
@@ -414,6 +451,59 @@ void move(int dx, int dy) {
     }
 }
 
+// Vuelve a armar la pantalla con el idioma nuevo, sin consultar Drive otra vez
+void refreshTexts() {
+    const int tab = view.tab;
+    if (tab == 0) { showLocal(); return; }
+    for (auto& game : view.games)
+        for (auto& copy : game.copies) {
+            Copy c = parseRemote(remote[copy.source].name, copy.source);
+            copy.detail = localDetail(c.detail);
+        }
+    view.empty = tr(remote.empty() ? "Pulsa X para buscar tus copias en Drive." : "");
+}
+
+void chooseLanguage() {
+    view.overlay = Overlay();
+    view.overlay.show = true;
+    view.overlay.title = tr("Idioma");
+    for (int i = 0; i < LANGUAGES; ++i) view.overlay.menu.push_back(languageName(i));
+    view.overlay.selected = language();
+    view.overlay.footer = tr("B  Cancelar");
+    int chosen = -1;
+    bool open = true;
+    while (running && open) {
+        SDL_Event e;
+        while (open && SDL_PollEvent(&e)) {
+            systemEvent(e);
+            int& at = view.overlay.selected;
+            if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+                switch (e.cbutton.button) {
+                case SDL_CONTROLLER_BUTTON_DPAD_LEFT: at = (at + LANGUAGES - 1) % LANGUAGES; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: at = (at + 1) % LANGUAGES; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_UP: at = (at + LANGUAGES - 3) % LANGUAGES; break;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: at = (at + 3) % LANGUAGES; break;
+                case SDL_CONTROLLER_BUTTON_A: chosen = at; open = false; break;
+                case SDL_CONTROLLER_BUTTON_B: open = false; break;
+                }
+            } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+                int index = 0;
+                if (ui.hit(view, e.button.x, e.button.y, index) == Hit::Option) chosen = index;
+                open = false;
+            }
+        }
+        if (open) frame();
+    }
+    view.overlay = Overlay();
+    if (chosen < 0) return;
+    applyLanguage(chosen);
+    if (FILE* f = fopen(LANG_FILE, "w")) {
+        fprintf(f, "%d\n", chosen);
+        fclose(f);
+    }
+    refreshTexts();
+}
+
 void handle(const SDL_Event& e) {
     systemEvent(e);
     if (e.type == SDL_CONTROLLERBUTTONDOWN) {
@@ -425,6 +515,7 @@ void handle(const SDL_Event& e) {
         case SDL_CONTROLLER_BUTTON_A: activate(); break;
         case SDL_CONTROLLER_BUTTON_B: view.open = false; break;
         case SDL_CONTROLLER_BUTTON_Y: uploadAll(); break;
+        case SDL_CONTROLLER_BUTTON_START: chooseLanguage(); break;
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: showLocal(); break;
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if (view.tab != 1) showDrive(); break;
         case SDL_CONTROLLER_BUTTON_X: if (view.tab) showDrive(); else showLocal(); break;
@@ -444,6 +535,8 @@ void handle(const SDL_Event& e) {
         case Hit::Action: transfer(); break;
         case Hit::Back: view.open = false; break;
         case Hit::UploadAll: uploadAll(); break;
+        case Hit::Language: chooseLanguage(); break;
+        case Hit::Option: break;
         case Hit::None: break;
         }
     }
@@ -458,17 +551,26 @@ int main(int, char**) {
     if (!renderer) renderer = SDL_CreateRenderer(window, -1, 0);
     SDL_RenderSetLogicalSize(renderer, Ui::W, Ui::H);
 
-    // En la Wii U se usa la fuente del sistema
-    void* font = nullptr;
-    uint32_t fontSize = 0;
+    // En la Wii U se usan las fuentes del sistema
+    std::vector<Ui::Font> fonts;
 #ifdef __WIIU__
-    OSGetSharedData(OS_SHAREDDATATYPE_FONT_STANDARD, 0, &font, &fontSize);
+    for (auto type : {OS_SHAREDDATATYPE_FONT_STANDARD, OS_SHAREDDATATYPE_FONT_CHINESE,
+                      OS_SHAREDDATATYPE_FONT_KOREAN, OS_SHAREDDATATYPE_FONT_TAIWANESE}) {
+        void* data = nullptr;
+        uint32_t size = 0;
+        if (OSGetSharedData(type, 0, &data, &size)) fonts.push_back({data, (int)size});
+        else fonts.push_back({nullptr, 0});
+    }
 #else
-    size_t loaded = 0;
-    font = SDL_LoadFile(getenv("NUBE_FONT"), &loaded);
-    fontSize = loaded;
+    for (const char* variable : {"NUBE_FONT", "NUBE_FONT2"}) {
+        size_t size = 0;
+        const char* path = getenv(variable);
+        void* data = path ? SDL_LoadFile(path, &size) : nullptr;
+        fonts.push_back({data, (int)size});
+    }
 #endif
-    if (renderer && font && ui.init(renderer, font, fontSize)) {
+    if (renderer && ui.init(renderer, fonts)) {
+        applyLanguage(startLanguage());
         curl_global_init(CURL_GLOBAL_DEFAULT);
 #ifdef __WIIU__
         // Sin Mocha la app funciona igual, pero muestra iniciales en vez de iconos

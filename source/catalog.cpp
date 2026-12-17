@@ -15,8 +15,10 @@ std::vector<Game> groupByGame(const std::vector<Copy>& copies) {
 Copy parseRemote(const std::string& fileName, int source) {
     std::string n = fileName;
     if (n.size() > 4 && n.compare(n.size() - 4, 4, ".zip") == 0) n.resize(n.size() - 4);
-    size_t cut = n.rfind(" - lote ");
-    if (cut == std::string::npos) cut = n.rfind(" - ranura ");
+    // "lote" y "ranura" son los nombres que usaban las versiones anteriores
+    size_t cut = std::string::npos;
+    for (const char* mark : {" - batch ", " - lote ", " - slot ", " - ranura "})
+        if (cut == std::string::npos) cut = n.rfind(mark);
     if (cut == std::string::npos) return {n, n, source, ""};
     std::string detail = n.substr(cut + 3);
     // La fecha final AAAAMMDD-HHMMSS se muestra como DD/MM/AAAA HH:MM

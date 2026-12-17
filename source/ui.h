@@ -11,6 +11,8 @@ struct Overlay {
     std::string title, big, footer;
     std::vector<std::string> lines;
     int percent = -1;
+    std::vector<std::string> menu;   // opciones en rejilla (idiomas)
+    int selected = 0;
 };
 
 struct View {
@@ -22,13 +24,16 @@ struct View {
     Overlay overlay;
 };
 
-enum class Hit { None, TabSd, TabDrive, Card, Row, Action, Back, UploadAll };
+enum class Hit { None, TabSd, TabDrive, Card, Row, Action, Back, UploadAll, Language, Option };
 
 class Ui {
 public:
     static const int W = 1280, H = 720, COLUMNS = 4, PER_PAGE = 8, ROWS = 6;
     // La fuente se lee de memoria, que debe seguir viva mientras exista Ui
-    bool init(SDL_Renderer* renderer, const void* font, int size);
+    // Se usan en orden: si a una fuente le faltan letras se prueba la siguiente
+    struct Font { const void* data; int size; };
+    bool init(SDL_Renderer* renderer, const std::vector<Font>& sources);
+    void prefer(int set) { preferred = set; }
     void quit();
     bool hasIcon(const std::string& id) const { return icons.count(id) > 0; }
     // rgba nulo: el juego no tiene icono (se recuerda para no buscarlo otra vez)
@@ -39,7 +44,10 @@ public:
 private:
     struct Text { SDL_Texture* texture; int w, h; };
     SDL_Renderer* r = nullptr;
-    TTF_Font* fonts[4] = {};
+    struct FontSet { TTF_Font* size[4]; };
+    std::vector<FontSet> sets;
+    int preferred = 0;
+    TTF_Font* fontFor(const std::string& s, int font);
     std::map<std::string, Text> cache;
     std::map<std::string, SDL_Texture*> icons;
 

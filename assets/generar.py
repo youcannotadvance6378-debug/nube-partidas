@@ -32,7 +32,7 @@ def splash(w, h):
     art = logo(int(h * 0.52))
     im.paste(art, ((w - art.width) // 2, int(h * 0.12)), art)
     for text, y, size, color in (("Nube Partidas", 0.66, 0.11, WHITE),
-                                 ("Tus partidas en tu propio Drive", 0.82, 0.045, GREY)):
+                                 ("Your game saves on your own Google Drive", 0.82, 0.045, GREY)):
         d.text((w / 2, h * y), text, font=ImageFont.truetype(FONT, int(h * size)), fill=color, anchor="ma")
     return im
 

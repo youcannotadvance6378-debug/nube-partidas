@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "i18n.h"
 
 namespace {
 const SDL_Color BG{18, 22, 34, 255}, PANEL{30, 36, 54, 255}, SELECT{80, 156, 255, 255},
@@ -6,7 +7,10 @@ const SDL_Color BG{18, 22, 34, 255}, PANEL{30, 36, 54, 255}, SELECT{80, 156, 255
 const SDL_Color TILES[] = {{214, 84, 84, 255}, {224, 145, 52, 255}, {76, 166, 106, 255},
                            {56, 148, 176, 255}, {112, 108, 204, 255}, {182, 88, 160, 255}};
 const SDL_Rect TAB_SD{760, 18, 230, 52}, TAB_DRIVE{1006, 18, 230, 52};
-const SDL_Rect ACTION{880, 640, 356, 60}, BACK{44, 640, 200, 60}, ALL{996, 630, 240, 50};
+const SDL_Rect ACTION{836, 640, 400, 60}, BACK{44, 640, 240, 60}, ALL{856, 630, 380, 50};
+const SDL_Rect LANG{470, 18, 250, 52};
+
+SDL_Rect optionRect(int i) { return {214 + (i % 3) * 290, 240 + (i / 3) * 70, 272, 58}; }
 
 SDL_Rect cardRect(int slot) {
     return {44 + (slot % Ui::COLUMNS) * 302, 104 + (slot / Ui::COLUMNS) * 266, 286, 250};
@@ -40,17 +44,40 @@ std::string initials(const std::string& s) {
     return out;
 }
 
-std::string plural(size_t n) { return std::to_string(n) + (n == 1 ? " copia" : " copias"); }
+std::string plural(size_t n) { return tr(n == 1 ? "{n} copia" : "{n} copias", n); }
 }
 
-bool Ui::init(SDL_Renderer* renderer, const void* font, int size) {
+bool Ui::init(SDL_Renderer* renderer, const std::vector<Font>& sources) {
     r = renderer;
     const int points[4] = {22, 28, 40, 80};
-    for (int i = 0; i < 4; ++i) {
-        fonts[i] = TTF_OpenFontRW(SDL_RWFromConstMem(font, size), 1, points[i]);
-        if (!fonts[i]) return false;
+    for (const auto& source : sources) {
+        if (!source.data) continue;
+        FontSet set{};
+        bool ok = true;
+        for (int i = 0; i < 4; ++i)
+            ok &= (set.size[i] = TTF_OpenFontRW(SDL_RWFromConstMem(source.data, source.size), 1, points[i])) != nullptr;
+        if (ok) sets.push_back(set);
     }
-    return true;
+    return !sets.empty();
+}
+
+// Primera fuente que tiene todas las letras, empezando por la del idioma elegido
+TTF_Font* Ui::fontFor(const std::string& s, int font) {
+    int count = sets.size(), start = preferred < count ? preferred : 0;
+    for (int k = 0; k < count; ++k) {
+        TTF_Font* f = sets[(start + k) % count].size[font];
+        bool all = true;
+        for (size_t i = 0; i < s.size() && all;) {
+            unsigned char c = s[i];
+            size_t len = charLength(c);
+            unsigned code = len == 1 ? c : c & (0x7F >> len);
+            for (size_t j = 1; j < len && i + j < s.size(); ++j) code = code << 6 | (s[i + j] & 0x3F);
+            i += len;
+            if (code < 0x10000) all = TTF_GlyphIsProvided(f, code);
+        }
+        if (all) return f;
+    }
+    return sets[start].size[font];
 }
 
 void Ui::quit() {
@@ -58,7 +85,9 @@ void Ui::quit() {
     cache.clear();
     for (auto& i : icons) if (i.second) SDL_DestroyTexture(i.second);
     icons.clear();
-    for (auto& f : fonts) if (f) { TTF_CloseFont(f); f = nullptr; }
+    for (auto& set : sets)
+        for (auto& f : set.size) TTF_CloseFont(f);
+    sets.clear();
 }
 
 void Ui::setIcon(const std::string& id, const void* rgba, int w, int h) {
@@ -90,7 +119,7 @@ void Ui::fill(SDL_Rect rect, SDL_Color c) {
 }
 
 Ui::Text Ui::render(const std::string& s, int font, SDL_Color color) {
-    std::string key = std::to_string(font) + ":" + std::to_string(color.r * 65536 + color.g * 256 + color.b) + ":" + s;
+    std::string key = std::to_string(preferred) + ":" + std::to_string(font) + ":" + std::to_string(color.r * 65536 + color.g * 256 + color.b) + ":" + s;
     auto found = cache.find(key);
     if (found != cache.end()) return found->second;
     if (cache.size() > 200) {
@@ -98,7 +127,7 @@ Ui::Text Ui::render(const std::string& s, int font, SDL_Color color) {
         cache.clear();
     }
     Text t{nullptr, 0, 0};
-    if (SDL_Surface* surface = TTF_RenderUTF8_Blended(fonts[font], s.c_str(), color)) {
+    if (SDL_Surface* surface = TTF_RenderUTF8_Blended(fontFor(s, font), s.c_str(), color)) {
         t = {SDL_CreateTextureFromSurface(r, surface), surface->w, surface->h};
         SDL_FreeSurface(surface);
     }
@@ -110,15 +139,19 @@ void Ui::text(const std::string& s, int x, int y, int font, SDL_Color color, int
     if (s.empty()) return;
     std::string shown = s;
     int w = 0, h = 0;
-    TTF_SizeUTF8(fonts[font], shown.c_str(), &w, &h);
+    TTF_Font* face = fontFor(s, font);
+    TTF_SizeUTF8(face, shown.c_str(), &w, &h);
     if (w > maxWidth) {
+#ifdef NUBE_TEST
+        fprintf(stderr, "CORTADO (%d > %d): %s\n", w, maxWidth, s.c_str());
+#endif
         std::string cut = s;
         while (!cut.empty() && w > maxWidth) {
             // quita un caracter UTF-8 completo
             while (!cut.empty() && ((unsigned char)cut.back() & 0xC0) == 0x80) cut.pop_back();
             if (!cut.empty()) cut.pop_back();
             shown = cut + "...";
-            TTF_SizeUTF8(fonts[font], shown.c_str(), &w, &h);
+            TTF_SizeUTF8(face, shown.c_str(), &w, &h);
         }
     }
     Text t = render(shown, font, color);
@@ -131,10 +164,12 @@ void Ui::draw(const View& v) {
     fill({0, 0, W, H}, BG);
     fill({0, 0, W, 88}, PANEL);
     text("Nube Partidas", 44, 20, 2, WHITE);
+    fill(LANG, BG);
+    text(std::string("+  ") + languageName(language()), LANG.x + LANG.w / 2, LANG.y + 8, 1, GREY, LANG.w - 10, 1);
     for (int i = 0; i < 2; ++i) {
         SDL_Rect tab = i ? TAB_DRIVE : TAB_SD;
         fill(tab, v.tab == i ? SELECT : BG);
-        text(i ? "En Drive" : "En la SD", tab.x + tab.w / 2, tab.y + 8, 1, v.tab == i ? DARK : GREY, tab.w, 1);
+        text(tr(i ? "En Drive" : "En la SD"), tab.x + tab.w / 2, tab.y + 8, 1, v.tab == i ? DARK : GREY, tab.w, 1);
     }
 
     int count = v.games.size();
@@ -154,7 +189,7 @@ void Ui::draw(const View& v) {
             text(plural(v.games[i].copies.size()), c.x + 12, c.y + 214, 0, GREY);
         }
         if (count > PER_PAGE)
-            text("Página " + std::to_string(first / PER_PAGE + 1) + " de " + std::to_string((count + PER_PAGE - 1) / PER_PAGE),
+            text(tr("Página {n} de {total}", first / PER_PAGE + 1, (count + PER_PAGE - 1) / PER_PAGE),
                  W / 2, 654, 0, GREY, 300, 1);
     } else {
         const Game& g = v.games[v.game];
@@ -169,16 +204,16 @@ void Ui::draw(const View& v) {
             text(g.copies[i].detail, a.x + 20, a.y + 14, 1, i == v.row ? DARK : WHITE, a.w - 40);
         }
         fill(BACK, PANEL);
-        text("B  Volver", BACK.x + BACK.w / 2, BACK.y + 14, 1, WHITE, BACK.w, 1);
+        text(tr("B  Volver"), BACK.x + BACK.w / 2, BACK.y + 14, 1, WHITE, BACK.w, 1);
         fill(ACTION, SELECT);
-        text(v.tab ? "A  Descargar" : "A  Subir a Drive", ACTION.x + ACTION.w / 2, ACTION.y + 14, 1, DARK, ACTION.w, 1);
+        text(tr(v.tab ? "A  Descargar" : "A  Subir a Drive"), ACTION.x + ACTION.w / 2, ACTION.y + 14, 1, DARK, ACTION.w, 1);
     }
     if (!v.open && v.tab == 0 && count) {
         fill(ALL, SELECT);
-        text("Y  Subir todo", ALL.x + ALL.w / 2, ALL.y + 8, 1, DARK, ALL.w, 1);
+        text(tr("Y  Subir todo"), ALL.x + ALL.w / 2, ALL.y + 8, 1, DARK, ALL.w, 1);
     }
     if (!v.open)
-        text("A Abrir    L/R Cambiar de lista    X Actualizar    - Olvidar cuenta", 44, 686, 0, GREY, W - 88);
+        text(tr("A Abrir    L/R Lista    X Actualizar    - Olvidar cuenta    + Idioma"), 44, 686, 0, GREY, W - 88);
 
     const Overlay& o = v.overlay;
     if (!o.show) return;
@@ -195,11 +230,21 @@ void Ui::draw(const View& v) {
         fill({270, 440, 740 * (o.percent > 100 ? 100 : o.percent) / 100, 28}, SELECT);
         text(std::to_string(o.percent) + "%", W / 2, 480, 0, GREY, 200, 1);
     }
+    for (int i = 0; i < (int)o.menu.size(); ++i) {
+        SDL_Rect a = optionRect(i);
+        fill(a, i == o.selected ? SELECT : BG);
+        text(o.menu[i], a.x + a.w / 2, a.y + 10, 1, i == o.selected ? DARK : WHITE, a.w - 10, 1);
+    }
     text(o.footer, W / 2, 540, 0, GREY, 860, 1);
 }
 
 Hit Ui::hit(const View& v, int x, int y, int& index) const {
-    if (v.overlay.show) return Hit::Back;
+    if (v.overlay.show) {
+        for (int i = 0; i < (int)v.overlay.menu.size(); ++i)
+            if (inside(optionRect(i), x, y)) { index = i; return Hit::Option; }
+        return Hit::Back;
+    }
+    if (inside(LANG, x, y)) return Hit::Language;
     if (inside(TAB_SD, x, y)) return Hit::TabSd;
     if (inside(TAB_DRIVE, x, y)) return Hit::TabDrive;
     int count = v.games.size();

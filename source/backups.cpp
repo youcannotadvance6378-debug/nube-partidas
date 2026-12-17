@@ -48,7 +48,7 @@ static void addGame(std::vector<Backup>& out, const std::string& dir, const std:
         if (slot.find_first_not_of("0123456789") != std::string::npos || !isDir(path)) continue;
         std::string title = meta(path + "/savemiiMeta.json", "shortName");
         if (title.empty()) title = game;
-        std::string where = batch.empty() ? "ranura " + slot : "lote " + batch + " ranura " + slot;
+        std::string where = batch.empty() ? "slot " + slot : "batch " + batch + " slot " + slot;
         std::string id = meta(path + "/savemiiMeta.json", "highID") + meta(path + "/savemiiMeta.json", "lowID");
         if (id.size() != 16) id.clear();
         out.push_back({path, title + " - " + where, title + " - " + where, title, where, id});
